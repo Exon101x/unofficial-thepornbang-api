@@ -1,0 +1,23 @@
+[Unit]
+Description=tpdown-api - ThePornBang downloader API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/tpdown-api
+Environment=TPDOWN_API_KEY=change-me-please
+Environment=HOST=0.0.0.0
+Environment=PORT=8000
+ExecStart=/usr/bin/python3 /opt/tpdown-api/tpdown_api.py
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=4096
+# sandboxing (optional)
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

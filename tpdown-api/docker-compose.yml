@@ -1,0 +1,12 @@
+services:
+  tpdown-api:
+    build: .
+    container_name: tpdown-api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      TPDOWN_API_KEY: change-me-please
+      CACHE_TTL: "15"
+      UPSTREAM_TIMEOUT: "30"
+    mem_limit: 128m
