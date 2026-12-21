@@ -3,10 +3,15 @@ services:
     build: .
     container_name: tpdown-api
     restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      TPDOWN_DATABASE_PATH: /data/tpdown.sqlite3
+    volumes:
+      - tpdown-data:/data
     ports:
       - "8000:8000"
-    environment:
-      TPDOWN_API_KEY: change-me-please
-      CACHE_TTL: "15"
-      UPSTREAM_TIMEOUT: "30"
-    mem_limit: 128m
+    mem_limit: 256m
+
+volumes:
+  tpdown-data:

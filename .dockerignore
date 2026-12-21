@@ -1,0 +1,11 @@
+.git
+.gitignore
+.env
+__pycache__
+*.pyc
+*.sqlite3
+tests
+docs
+scripts
+.github
+.felix-ref

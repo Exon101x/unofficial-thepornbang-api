@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tpdown-api"
+version = "1.1.0"
+description = "Zero-dependency video downloader API and client for thepornbang.com"
+readme = "README.md"
+requires-python = ">=3.8"
+license = {text = "MIT"}
+dependencies = []
+
+[project.scripts]
+tpdown = "tpdown_client:main"
+tpdown-server = "tpdown_api:main"
+
+[project.urls]
+Homepage = "https://github.com/Exon101x/unofficial-thepornbang-api"
+Source = "https://github.com/Exon101x/unofficial-thepornbang-api"
+
+[tool.setuptools]
+py-modules = ["tpdown_api", "tpdown_client"]
