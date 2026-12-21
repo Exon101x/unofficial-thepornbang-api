@@ -4,8 +4,12 @@ Base URL: your server, for example `http://localhost:8000`.
 
 ## Auth
 
-Every `/api/...` endpoint needs a key, unless no keys are configured at all.
-Send it one of these ways:
+Every `/api/...` endpoint needs a key when at least one API key is configured.
+If no API key is set, API auth is off and all `/api/...` endpoints are open.
+`TPDOWN_ADMIN_KEY` alone does not turn API auth on: it only protects
+`/api/v1/metrics` and `/api/v1/admin/keys`.
+
+Send the key one of these ways:
 
 | way | example |
 |---|---|
@@ -181,7 +185,9 @@ thumbnail. Favorites support `DELETE /api/v1/favorites/{video_id}`.
 ## Admin: metrics and managed keys
 
 Set `TPDOWN_ADMIN_KEY` (different from every API key). Send it only in the
-`X-Admin-Key` header.
+`X-Admin-Key` header. The admin key does not count as an API key and does not
+make API auth required. If no API key is set, normal API calls stay open and
+only these admin endpoints need the admin key.
 
 `GET /api/v1/metrics` returns uptime, request count, average latency in ms,
 per-route counts and status counts. Stored in memory; reset on restart.

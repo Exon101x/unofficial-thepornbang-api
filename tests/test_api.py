@@ -253,8 +253,43 @@ class ApiTests(ServerCase):
         self.assertEqual(status, 201)
         status, body = self.request(f"/api/v1/playlists/{pid}", headers=self.auth())
         self.assertEqual(len(body["playlist"]["items"]), 1)
-        self.assertEqual(self.request("/api/v1/playlists/favorites", method="DELETE", headers=self.auth())[0], 400)
+        status, body = self.request("/api/v1/playlists", headers=self.auth())
+        builtin = next(p["id"] for p in body["playlists"] if p["builtin"])
+        self.assertEqual(self.request(f"/api/v1/playlists/{builtin}", method="DELETE", headers=self.auth())[0], 400)
         self.assertEqual(self.request(f"/api/v1/playlists/{pid}", method="DELETE", headers=self.auth())[0], 200)
+
+    def test_bad_filter_values(self):
+        for name in ("duration_min", "duration_max"):
+            status, body = self.request(f"/api/v1/search?q=test&{name}=abc", headers=self.auth())
+            self.assertEqual(status, 400)
+            self.assertEqual(body["error"]["code"], "bad_request")
+        status, body = self.request("/api/v1/search?q=test&duration_min=-5", headers=self.auth())
+        self.assertEqual(status, 400)
+
+    def test_favorites_per_key_do_not_collide(self):
+        api.API_KEYS.append("second-key")
+        try:
+            self.assertEqual(self.request("/api/v1/favorites", headers=self.auth())[0], 200)
+            status, body = self.request("/api/v1/favorites", headers={"X-API-Key": "second-key"})
+            self.assertEqual(status, 200)
+            self.assertEqual(body["items"], [])
+        finally:
+            api.API_KEYS.remove("second-key")
+
+    def test_admin_key_alone_leaves_api_open(self):
+        old_keys = api.API_KEYS[:]
+        try:
+            api.API_KEYS[:] = []
+            status, body = self.request("/api/v1/favorites")
+            self.assertEqual(status, 200)
+            status, body = self.request("/health")
+            self.assertFalse(body["auth"])
+            # admin endpoints still need the admin key
+            self.assertEqual(self.request("/api/v1/metrics")[0], 401)
+            status, _ = self.request("/api/v1/metrics", headers={"X-Admin-Key": self.admin_key})
+            self.assertEqual(status, 200)
+        finally:
+            api.API_KEYS[:] = old_keys
 
     def test_admin_keys_and_metrics(self):
         self.assertEqual(self.request("/api/v1/metrics")[0], 401)
@@ -293,6 +328,12 @@ class ApiTests(ServerCase):
         self.assertEqual(status, 200)
         status, body = self.request("/ui/session", method="POST", data={"key": "nope"})
         self.assertEqual(status, 401)
+        status, body = self.request("/ui/session")
+        self.assertEqual(status, 200)
+        self.assertFalse(body["signed_in"])
+        status, body = self.request("/ui/session", headers={"Cookie": cookie.split(";")[0]})
+        self.assertEqual(status, 200)
+        self.assertTrue(body["signed_in"])
 
 
 class RateLimitCase(ServerCase):

@@ -150,6 +150,28 @@ class ProxyWarningTests(unittest.TestCase):
         self.assertTrue(any("sticky session marker" in w for w in ws))
 
 
+class AuthModeTests(unittest.TestCase):
+    def test_admin_key_alone_keeps_api_auth_off(self):
+        old_keys, old_admin = api.API_KEYS[:], api.ADMIN_KEY
+        try:
+            api.API_KEYS[:] = []
+            api.ADMIN_KEY = "admin-only"
+            self.assertFalse(api.auth_enabled())
+        finally:
+            api.API_KEYS[:] = old_keys
+            api.ADMIN_KEY = old_admin
+
+    def test_any_api_key_turns_auth_on(self):
+        old_keys, old_admin = api.API_KEYS[:], api.ADMIN_KEY
+        try:
+            api.API_KEYS[:] = ["k1"]
+            api.ADMIN_KEY = "admin-only"
+            self.assertTrue(api.auth_enabled())
+        finally:
+            api.API_KEYS[:] = old_keys
+            api.ADMIN_KEY = old_admin
+
+
 class CacheTests(unittest.TestCase):
     def test_ttl(self):
         c = api.TTLCache(1)

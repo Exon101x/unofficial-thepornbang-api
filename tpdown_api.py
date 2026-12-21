@@ -23,8 +23,9 @@ GET  /ui                        browser interface
 
 Auth: send your API key as `X-API-Key: <key>` header, `Authorization: Bearer <key>`,
 or `?api_key=<key>` / `?key=<key>` query (can be turned off). Set keys with env
-TPDOWN_API_KEYS (comma separated) or TPDOWN_API_KEY (or API_KEY). If none is set,
-auth is disabled.
+TPDOWN_API_KEYS (comma separated) or TPDOWN_API_KEY (or API_KEY). API auth is on
+only when at least one API key is set. TPDOWN_ADMIN_KEY does not turn it on; it
+only protects /api/v1/metrics and /api/v1/admin/keys.
 """
 
 from __future__ import annotations
@@ -159,8 +160,18 @@ def proxy_warnings(raw: str | None = None) -> list:
 _db_lock = threading.Lock()
 
 
+class _DBConn(sqlite3.Connection):
+    """Connection that also closes on context-manager exit."""
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            return super().__exit__(exc_type, exc, tb)
+        finally:
+            self.close()
+
+
 def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DATABASE_PATH, timeout=10)
+    conn = sqlite3.connect(DATABASE_PATH, timeout=10, factory=_DBConn)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
@@ -276,7 +287,13 @@ def ensure_favorites(owner: str) -> dict:
             "SELECT id, name, builtin, created_at FROM playlists WHERE owner = ? AND builtin = 1", (owner,)
         ).fetchone()
         if row is None:
+            # The playlist id is the primary key, so only the first owner can
+            # use the short "favorites" id. Other owners get an id from their
+            # hashed key so their favorites never collide.
             pid = "favorites"
+            taken = conn.execute("SELECT 1 FROM playlists WHERE id = ?", (pid,)).fetchone()
+            if taken:
+                pid = f"fav_{owner[:16]}"
             conn.execute(
                 "INSERT INTO playlists (id, owner, name, builtin, created_at) VALUES (?,?,?,1,?)",
                 (pid, owner, "Favorites", int(time.time())),
@@ -393,7 +410,12 @@ _hits_lock = threading.Lock()
 
 
 def auth_enabled() -> bool:
-    return bool(API_KEYS) or bool(ADMIN_KEY)
+    """API key auth is on only when at least one API key is configured.
+
+    TPDOWN_ADMIN_KEY alone does not turn API auth on; it only guards the
+    admin endpoints.
+    """
+    return bool(API_KEYS)
 
 
 def match_api_key(candidate: str | None) -> str | None:
@@ -417,7 +439,7 @@ def rate_limit_for(key: str) -> int:
         except sqlite3.Error:
             row = None
         if row:
-            return int(row.get("rate_limit") or 0)
+            return int(row.get("rate_limit") or 0) or RATE_LIMIT_PER_MIN
     return RATE_LIMIT_PER_MIN
 
 
@@ -1018,7 +1040,12 @@ def _filter_params(q: dict) -> dict:
 
     def opt_int(name):
         raw = one(name)
-        return int(raw) if raw not in (None, "") else None
+        if raw in (None, ""):
+            return None
+        try:
+            return int(raw)
+        except ValueError:
+            raise ApiError(400, "bad_request", f"'{name}' must be an integer")
 
     sort = (one("sort") or "newest").lower()
     if sort not in ("newest", "oldest", "title", "duration"):
@@ -1519,8 +1546,8 @@ class Handler(BaseHTTPRequestHandler):
             if not head_only:
                 self.wfile.write(body_out)
         else:
-            self._check_auth()
-            self._send_json(200, {"ok": True, "signed_in": bool(self._client_key())}, head_only)
+            signed = (not auth_enabled()) or bool(match_api_key(self._client_key() or ""))
+            self._send_json(200, {"ok": True, "auth": auth_enabled(), "signed_in": signed}, head_only)
 
     def _handle_favorites_root(self, method: str, head_only: bool):
         self._check_auth()
@@ -1899,30 +1926,34 @@ curl -H "X-API-Key: $API_KEY" "{base}/api/v1/search?q=test&amp;page=1"</pre>
             self.wfile.write(body)
 
     def _send_ui(self, head_only: bool):
-        page = f"""<!doctype html>
+        page = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{SERVICE} - browser UI</title>
+<title>__SERVICE__ - browser UI</title>
 <style>
- body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;line-height:1.5;color:#1a1a1a}}
- input,select,button{{font:inherit;padding:.35rem .5rem}}
- .row{{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin:.5rem 0}}
- .card{{border:1px solid #e5e7eb;border-radius:8px;padding:.8rem;margin:.6rem 0}}
- .muted{{color:#666}} video{{max-width:100%;border-radius:8px;background:#000}}
- .err{{color:#b91c1c}} code{{background:#f4f4f5;border-radius:4px;padding:.1em .3em}}
+ body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;line-height:1.5;color:#1a1a1a}
+ input,select,button{font:inherit;padding:.35rem .5rem}
+ .row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin:.5rem 0}
+ .card{border:1px solid #e5e7eb;border-radius:8px;padding:.8rem;margin:.6rem 0}
+ .muted{color:#666} video{max-width:100%;border-radius:8px;background:#000}
+ .err{color:#b91c1c} code{background:#f4f4f5;border-radius:4px;padding:.1em .3em}
+ .item{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;margin:.35rem 0}
 </style></head><body>
-<h1>{SERVICE} <span class="muted">v{VERSION}</span></h1>
+<h1>__SERVICE__ <span class="muted">v__VERSION__</span></h1>
 <p class="muted">Browser interface for thepornbang.com. <a href="/">API docs</a></p>
 <div id="signin" class="card" style="display:none">
-  <b>Sign in</b><div class="row"><input id="key" type="password" placeholder="API key"><button onclick="signin()">Sign in</button></div>
+  <b>Sign in</b><div class="row"><input id="key" type="password" placeholder="API key"><button id="signinBtn">Sign in</button></div>
   <div id="signinErr" class="err"></div>
+</div>
+<div id="signedIn" class="card" style="display:none">
+  <span class="muted">Signed in.</span> <button id="logoutBtn">Sign out</button>
 </div>
 <div class="card">
   <div class="row">
     <input id="url" placeholder="Page URL, slug or numeric id" style="min-width:320px">
     <select id="quality"><option value="best">best</option><option>480</option><option>720</option><option>1080</option><option>2160</option></select>
-    <button onclick="resolve()">Resolve</button>
-    <button onclick="addFavorite()">Favorite</button>
+    <button id="resolveBtn">Resolve</button>
+    <button id="favBtn">Favorite</button>
   </div>
   <div id="msg" class="muted"></div>
   <div id="result"></div>
@@ -1931,28 +1962,149 @@ curl -H "X-API-Key: $API_KEY" "{base}/api/v1/search?q=test&amp;page=1"</pre>
   <b>Search</b>
   <div class="row"><input id="q" placeholder="search words"><input id="dmin" type="number" placeholder="min sec" style="width:100px"><input id="dmax" type="number" placeholder="max sec" style="width:100px">
   <select id="sort"><option value="newest">newest</option><option value="oldest">oldest</option><option value="title">title</option><option value="duration">duration</option></select>
-  <button onclick="search()">Search</button></div>
+  <button id="searchBtn">Search</button></div>
   <div id="results"></div>
 </div>
-<div class="card"><b>Favorites</b> <button onclick="loadFavorites()">Refresh</button><div id="favorites"></div></div>
+<div class="card"><b>Favorites</b> <button id="favRefreshBtn">Refresh</button><div id="favorites"></div></div>
 <script>
-let signedIn = {('true' if not auth_enabled() else 'false')};
-function $(id){{return document.getElementById(id)}}
-function esc(s){{return String(s ?? '').replace(/[&<>"']/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[c])}}
-async function api(path, opts){{opts = opts || {{}}; opts.credentials='same-origin'; opts.headers = Object.assign({{'Content-Type':'application/json'}}, opts.headers||{{}}); const r = await fetch(path, opts); const data = await r.json().catch(()=>({{}})); if(!r.ok) throw new Error((data.error && data.error.message) || ('HTTP ' + r.status)); return data; }}
-async function signin(){{ try{{ await api('/ui/session', {{method:'POST', body: JSON.stringify({{key: $('key').value}})}}); signedIn = true; $('signin').style.display='none'; }}catch(e){{ $('signinErr').textContent = e.message; }} }}
-async function logout(){{ await fetch('/ui/session', {{method:'DELETE', credentials:'same-origin'}}); location.reload(); }}
-function needAuth(){{ if(!signedIn){{ $('signin').style.display=''; $('msg').textContent = 'Sign in with your API key first.'; return true; }} return false; }}
-async function resolve(){{ if(needAuth()) return; $('msg').textContent='Resolving...'; try{{ const d = await api('/api/v1/info?url=' + encodeURIComponent($('url').value)); const v = d.video; let h = '<div class="card"><b>' + esc(v.title) + '</b><div class="muted">' + esc(v.slug) + ' &middot; ' + esc(v.duration || '') + '</div><div class="row">'; for (const f of v.formats){{ h += '<button onclick="play(\'' + esc(v.slug) + '\',' + f.quality + ')">Play ' + f.quality + 'p</button><a href="' + esc(f.download_path) + '">Download ' + f.quality + 'p</a>'; }} h += '</div><div id="player"></div></div>'; $('result').innerHTML = h; $('msg').textContent=''; }}catch(e){{ $('msg').textContent = e.message; }} }}
-function play(slug, q){{ const src = '/api/v1/download?url=' + encodeURIComponent(slug) + '&quality=' + q; $('player').innerHTML = '<video controls autoplay src="' + src + '"></video>'; }}
-async function addFavorite(){{ if(needAuth()) return; try{{ await api('/api/v1/favorites', {{method:'POST', body: JSON.stringify({{target: $('url').value}})}}); $('msg').textContent='Added to favorites.'; loadFavorites(); }}catch(e){{ $('msg').textContent = e.message; }} }}
-async function loadFavorites(){{ if(needAuth()) return; try{{ const d = await api('/api/v1/favorites'); $('favorites').innerHTML = (d.items||[]).map(i => '<div>' + esc(i.title || i.slug) + ' <button onclick="$(\'url\').value=\'' + esc(i.slug) + '\'; resolve()">Open</button></div>').join('') || '<div class="muted">No favorites yet.</div>'; }}catch(e){{ $('favorites').textContent = e.message; }} }}
-async function search(){{ if(needAuth()) return; $('results').textContent='Searching...'; try{{ const p = new URLSearchParams({{q: $('q').value, sort: $('sort').value}}); if($('dmin').value) p.set('duration_min', $('dmin').value); if($('dmax').value) p.set('duration_max', $('dmax').value); const d = await api('/api/v1/search?' + p.toString()); $('results').innerHTML = (d.results||[]).map(r => '<div>' + esc(r.title) + ' <span class="muted">' + esc(r.duration || '') + '</span> <button onclick="$(' + "'url'" + ').value=' + JSON.stringify(r.slug) + ';resolve()">Open</button></div>').join('') || '<div class="muted">No results.</div>'; }}catch(e){{ $('results').textContent = e.message; }} }}
-if(!signedIn){{ $('signin').style.display=''; }} else {{ loadFavorites(); }}
+let signedIn = false;
+const $ = (id) => document.getElementById(id);
+function esc(s){ return String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]); }
+async function api(path, opts){
+  opts = opts || {};
+  opts.credentials = 'same-origin';
+  opts.headers = Object.assign({'Content-Type':'application/json'}, opts.headers || {});
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error((data.error && data.error.message) || ('HTTP ' + r.status));
+  return data;
+}
+function setSignedIn(v){
+  signedIn = v;
+  $('signin').style.display = v ? 'none' : '';
+  $('signedIn').style.display = v ? '' : 'none';
+}
+async function signin(){
+  $('signinErr').textContent = '';
+  try {
+    await api('/ui/session', {method:'POST', body: JSON.stringify({key: $('key').value})});
+    $('key').value = '';
+    setSignedIn(true);
+    loadFavorites();
+  } catch (e) { $('signinErr').textContent = e.message; }
+}
+async function logout(){
+  await fetch('/ui/session', {method:'DELETE', credentials:'same-origin'});
+  location.reload();
+}
+function needAuth(){
+  if (!signedIn) {
+    $('signin').style.display = '';
+    $('msg').textContent = 'Sign in with your API key first.';
+    return true;
+  }
+  return false;
+}
+function play(slug, q){
+  const src = '/api/v1/download?url=' + encodeURIComponent(slug) + '&quality=' + encodeURIComponent(q);
+  const box = $('player');
+  if (!box) return;
+  box.innerHTML = '<video controls autoplay playsinline src="' + esc(src) + '"></video>';
+}
+async function resolve(){
+  if (needAuth()) return;
+  const target = $('url').value.trim();
+  if (!target) { $('msg').textContent = 'Enter a URL, slug or id.'; return; }
+  $('msg').textContent = 'Resolving...';
+  try {
+    const d = await api('/api/v1/info?url=' + encodeURIComponent(target));
+    const v = d.video;
+    const preferred = $('quality').value;
+    let h = '<div class="card"><b>' + esc(v.title) + '</b><div class="muted">' + esc(v.slug) + ' &middot; ' + esc(v.duration || '') + '</div><div class="row">';
+    for (const f of v.formats) {
+      const q = String(f.quality);
+      h += '<button data-action="play" data-slug="' + esc(v.slug) + '" data-q="' + esc(q) + '">Play ' + esc(q) + 'p</button>';
+      h += '<a href="/api/v1/download?url=' + encodeURIComponent(v.slug) + '&quality=' + encodeURIComponent(q) + '">Download ' + esc(q) + 'p</a>';
+    }
+    h += '</div><div id="player"></div></div>';
+    $('result').innerHTML = h;
+    $('msg').textContent = '';
+    const pick = v.formats.find((f) => String(f.quality) === preferred) || v.formats[0];
+    if (pick) play(v.slug, pick.quality);
+  } catch (e) { $('msg').textContent = e.message; }
+}
+async function addFavorite(){
+  if (needAuth()) return;
+  const target = $('url').value.trim();
+  if (!target) { $('msg').textContent = 'Enter a URL, slug or id.'; return; }
+  try {
+    await api('/api/v1/favorites', {method:'POST', body: JSON.stringify({target: target})});
+    $('msg').textContent = 'Added to favorites.';
+    loadFavorites();
+  } catch (e) { $('msg').textContent = e.message; }
+}
+async function loadFavorites(){
+  if (!signedIn) return;
+  try {
+    const d = await api('/api/v1/favorites');
+    const items = d.items || [];
+    $('favorites').innerHTML = items.map((i) =>
+      '<div class="item">' + esc(i.title || i.slug) +
+      ' <button data-action="open" data-slug="' + esc(i.slug) + '">Open</button>' +
+      ' <button data-action="unfav" data-id="' + esc(i.video_id) + '">Remove</button></div>'
+    ).join('') || '<div class="muted">No favorites yet.</div>';
+  } catch (e) { $('favorites').textContent = e.message; }
+}
+async function removeFavorite(id){
+  try {
+    await api('/api/v1/favorites/' + encodeURIComponent(id), {method:'DELETE'});
+    loadFavorites();
+  } catch (e) { $('msg').textContent = e.message; }
+}
+async function search(){
+  if (needAuth()) return;
+  $('results').textContent = 'Searching...';
+  try {
+    const p = new URLSearchParams({q: $('q').value, sort: $('sort').value});
+    if ($('dmin').value) p.set('duration_min', $('dmin').value);
+    if ($('dmax').value) p.set('duration_max', $('dmax').value);
+    const d = await api('/api/v1/search?' + p.toString());
+    const results = d.results || [];
+    $('results').innerHTML = results.map((r) =>
+      '<div class="item">' + esc(r.title) + ' <span class="muted">' + esc(r.duration || '') + '</span>' +
+      ' <button data-action="open" data-slug="' + esc(r.slug) + '">Open</button></div>'
+    ).join('') || '<div class="muted">No results.</div>';
+  } catch (e) { $('results').textContent = e.message; }
+}
+document.addEventListener('click', (ev) => {
+  const btn = ev.target.closest('[data-action]');
+  if (!btn) return;
+  const action = btn.getAttribute('data-action');
+  if (action === 'play') play(btn.getAttribute('data-slug'), btn.getAttribute('data-q'));
+  else if (action === 'open') { $('url').value = btn.getAttribute('data-slug'); resolve(); }
+  else if (action === 'unfav') removeFavorite(btn.getAttribute('data-id'));
+});
+$('signinBtn').addEventListener('click', signin);
+$('logoutBtn').addEventListener('click', logout);
+$('resolveBtn').addEventListener('click', resolve);
+$('favBtn').addEventListener('click', addFavorite);
+$('searchBtn').addEventListener('click', search);
+$('favRefreshBtn').addEventListener('click', loadFavorites);
+$('key').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') signin(); });
+$('url').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') resolve(); });
+$('q').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') search(); });
+async function boot(){
+  try {
+    const s = await api('/ui/session');
+    if (s.auth === false || s.signed_in) { setSignedIn(true); loadFavorites(); }
+    else setSignedIn(false);
+  } catch (e) { setSignedIn(false); }
+}
+boot();
 </script>
 </body></html>"""
+        page = page.replace("__SERVICE__", SERVICE).replace("__VERSION__", VERSION)
         self._send_html(page, head_only=head_only)
-
 
 def _q1(q: dict, name: str):
     v = q.get(name)

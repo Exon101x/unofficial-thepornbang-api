@@ -93,7 +93,10 @@ api.download("kiss-of-fortune-2_v1", "video.mp4", quality="720")
 | `UPSTREAM_TIMEOUT` | `30` | Upstream request timeout (seconds) |
 | `LARGE_SEEK_BYTES` | `8388608` | Seek offset that uses the mirror first |
 
-If no key is set, auth is disabled and the server logs a warning.
+API key auth is on only when at least one API key is set. Without an API key,
+auth is off, all `/api/...` calls are open, and the server logs a warning.
+`TPDOWN_ADMIN_KEY` does not turn API auth on by itself; it only protects the
+admin endpoints.
 
 ## Auth
 

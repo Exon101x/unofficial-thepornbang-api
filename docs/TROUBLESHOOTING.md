@@ -2,6 +2,8 @@
 
 ## `401 unauthorized` on every call
 
+- API auth is on when at least one API key is set. `TPDOWN_ADMIN_KEY` alone
+  does not turn it on, but an API key does require a key on every call.
 - No `X-API-Key` header, bearer token, query key or session cookie was sent.
   If `TPDOWN_API_KEYS` / `TPDOWN_API_KEY` is set, a key is required.
 - The key does not match any configured or managed key.

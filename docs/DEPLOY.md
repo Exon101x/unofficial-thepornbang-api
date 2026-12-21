@@ -75,8 +75,10 @@ seeks stall and large downloads crawl.
 | `UPSTREAM_TIMEOUT` | `30` | Upstream timeout in seconds |
 | `LARGE_SEEK_BYTES` | `8388608` | Seek offset that switches to the mirror first |
 
-When no API key is set, auth is disabled and the server logs a warning. The
-admin key must differ from every API key.
+API key auth is on only when at least one API key is set. When no API key is
+set, auth is disabled, all `/api/...` calls are open, and the server logs a
+warning. `TPDOWN_ADMIN_KEY` alone does not turn API auth on; it only protects
+the admin endpoints. The admin key must differ from every API key.
 
 ## Outbound proxy
 
